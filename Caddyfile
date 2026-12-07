@@ -1,0 +1,26 @@
+{
+	admin off
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+# LAN HTTPS entry point for Web Bluetooth. localhost also keeps desktop HMR working.
+https://192.168.1.118:8443, https://localhost:8443 {
+	tls internal
+	reverse_proxy 127.0.0.1:5173
+}
+
+# Convenience endpoint for installing the local CA on LAN devices.
+http://192.168.1.118:8080 {
+	handle /caddy-root.crt {
+		root * /home/hharis/Mangdang/M5StampFly/web-controller/.caddy/caddy/pki/authorities/local
+		rewrite /caddy-root.crt /root.crt
+		header Content-Disposition "attachment; filename=stampfly-caddy-root.crt"
+		file_server
+	}
+
+	handle {
+		redir https://192.168.1.118:8443{uri} permanent
+	}
+}

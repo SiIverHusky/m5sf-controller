@@ -50,7 +50,7 @@ function fakeDevice() {
     }),
   };
   device.gatt = gatt;
-  return { device: device as unknown as BluetoothDevice, gatt, control, flight, raw, auth };
+  return { device: device as unknown as BluetoothDevice, gatt, service, control, flight, raw, auth };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -66,6 +66,42 @@ describe('StampFlyBle', () => {
     expect(mock.auth.writeValue).toHaveBeenCalledOnce();
     expect(mock.auth.writeValue.mock.calls[0][0]).toHaveLength(32);
     expect(mock.flight.startNotifications).toHaveBeenCalledOnce();
+    ble.disconnect();
+  });
+
+  it('serializes characteristic discovery and notification subscriptions', async () => {
+    const mock = fakeDevice();
+    let discoveryActive = 0;
+    let maxDiscoveryActive = 0;
+    const discover = mock.service.getCharacteristic.getMockImplementation();
+    mock.service.getCharacteristic.mockImplementation(async (uuid: string) => {
+      ++discoveryActive;
+      maxDiscoveryActive = Math.max(maxDiscoveryActive, discoveryActive);
+      await Promise.resolve();
+      try {
+        return await discover!(uuid);
+      } finally {
+        --discoveryActive;
+      }
+    });
+    let notificationActive = 0;
+    let maxNotificationActive = 0;
+    const subscribe = async () => {
+      ++notificationActive;
+      maxNotificationActive = Math.max(maxNotificationActive, notificationActive);
+      await Promise.resolve();
+      --notificationActive;
+      return undefined;
+    };
+    mock.flight.startNotifications.mockImplementation(subscribe);
+    mock.raw.startNotifications.mockImplementation(subscribe);
+    vi.stubGlobal('navigator', { bluetooth: { requestDevice: vi.fn(async () => mock.device) } });
+    const ble = new StampFlyBle(events());
+
+    await ble.connect();
+
+    expect(maxDiscoveryActive).toBe(1);
+    expect(maxNotificationActive).toBe(1);
     ble.disconnect();
   });
 

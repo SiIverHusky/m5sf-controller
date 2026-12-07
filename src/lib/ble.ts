@@ -14,6 +14,15 @@ import {
   type RawTelemetry,
 } from './protocol';
 
+async function bleStage<T>(stage: string, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (reason: unknown) {
+    const detail = reason instanceof Error ? reason.message : String(reason);
+    throw new Error(`${stage}: ${detail}`);
+  }
+}
+
 interface BleEvents {
   onConnectionChange: (connected: boolean) => void;
   onFlightTelemetry: (telemetry: FlightTelemetry) => void;
@@ -53,18 +62,18 @@ export class StampFlyBle {
 
     this.device = device;
     device.addEventListener('gattserverdisconnected', this.handleDisconnect);
-    const server = await device.gatt?.connect();
+    const server = await bleStage('BLE GATT connection failed', () => device.gatt?.connect() ?? Promise.resolve(undefined));
     this.assertCurrent(generation, device);
     if (!server) throw new Error('No GATT server is available on this device.');
 
-    const service = await server.getPrimaryService(SERVICE_UUID);
+    const service = await bleStage('StampFly service discovery failed', () => server.getPrimaryService(SERVICE_UUID));
     this.assertCurrent(generation, device);
-    const [control, flight, raw, auth] = await Promise.all([
-      service.getCharacteristic(CONTROL_UUID),
-      service.getCharacteristic(FLIGHT_UUID),
-      service.getCharacteristic(RAW_UUID),
-      service.getCharacteristic(AUTH_UUID),
-    ]);
+    // Serialize GATT discovery: Android Bluetooth stacks are less tolerant of
+    // concurrent characteristic requests than desktop Chrome.
+    const control = await bleStage('Control characteristic discovery failed', () => service.getCharacteristic(CONTROL_UUID));
+    const flight = await bleStage('Flight characteristic discovery failed', () => service.getCharacteristic(FLIGHT_UUID));
+    const raw = await bleStage('Raw characteristic discovery failed', () => service.getCharacteristic(RAW_UUID));
+    const auth = await bleStage('Authentication characteristic discovery failed', () => service.getCharacteristic(AUTH_UUID));
     this.assertCurrent(generation, device);
     await this.authenticate(auth);
     this.assertCurrent(generation, device);
@@ -74,7 +83,9 @@ export class StampFlyBle {
 
     flight.addEventListener('characteristicvaluechanged', this.handleFlight);
     raw.addEventListener('characteristicvaluechanged', this.handleRaw);
-    await Promise.all([flight.startNotifications(), raw.startNotifications()]);
+    // Start CCCD subscriptions one at a time for Android compatibility.
+    await bleStage('Flight notification subscription failed', () => flight.startNotifications());
+    await bleStage('Raw notification subscription failed', () => raw.startNotifications());
     this.assertCurrent(generation, device);
     this.events.onConnectionChange(true);
   }
@@ -120,7 +131,7 @@ export class StampFlyBle {
 
   private async authenticate(auth: BluetoothRemoteGATTCharacteristic): Promise<void> {
     if (!globalThis.crypto?.subtle) throw new Error('Web Crypto is required for StampFly application authentication.');
-    const challenge = await auth.readValue();
+    const challenge = await bleStage('StampFly challenge read failed', () => auth.readValue());
     if (challenge.byteLength !== CHALLENGE_SIZE) throw new Error('StampFly returned an invalid authentication challenge.');
     const challengeBytes = new Uint8Array(CHALLENGE_SIZE);
     challengeBytes.set(new Uint8Array(challenge.buffer, challenge.byteOffset, challenge.byteLength));
@@ -133,8 +144,8 @@ export class StampFlyBle {
     );
     const response = new Uint8Array(await globalThis.crypto.subtle.sign('HMAC', key, challengeBytes));
     if (response.byteLength !== RESPONSE_SIZE) throw new Error('StampFly authentication response generation failed.');
-    await auth.writeValue(response);
-    const acknowledgement = await auth.readValue();
+    await bleStage('StampFly authentication write failed', () => auth.writeValue(response));
+    const acknowledgement = await bleStage('StampFly authentication acknowledgement read failed', () => auth.readValue());
     if (acknowledgement.byteLength !== 1 || acknowledgement.getUint8(0) !== AUTH_SUCCESS) {
       throw new Error('StampFly rejected the application authentication response. Reflash both firmware and web app.');
     }

@@ -18,7 +18,7 @@ import { VirtualJoystick } from './components/VirtualJoystick';
 
 function controlErrorMessage(reason: unknown, fallback: string): string {
   const message = reason instanceof Error ? reason.message : fallback;
-  if (/Linux/i.test(navigator.userAgent) && /GATT|pair|NetworkError/i.test(message)) {
+  if (/Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent) && /GATT|pair|NetworkError/i.test(message)) {
     return `${message} No PIN or OS pairing is required. On Linux, ensure Web Bluetooth is enabled and no other app is connected.`;
   }
   return message;
